@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Publishes an installable release on every merge to main (and on manual dispatch). The
+# exporter is an external Python script driven over the SolidWorks COM API — nothing is
+# compiled, registered, or code-signed. Alpha builds are marked as prereleases and should
+# be validated on a real SolidWorks install.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write # create tags + releases
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compute version
+        id: ver
+        run: echo "version=0.1.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+      - name: Package the release zip
+        run: scripts/package_python.sh "${{ steps.ver.outputs.version }}" "Oblikovati.Exporter.SolidWorks-${{ steps.ver.outputs.version }}.zip"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${{ steps.ver.outputs.version }}" \
+            "Oblikovati.Exporter.SolidWorks-${{ steps.ver.outputs.version }}.zip" \
+            --title "Oblikovati.Exporter.SolidWorks v${{ steps.ver.outputs.version }}" \
+            --prerelease \
+            --target "${{ github.sha }}" \
+            --notes "Automated alpha build from ${{ github.sha }}.
+
+          An external **Python script** driven over the SolidWorks COM API — needs no compiled, registered, code-signed add-in. Requires Python with \`pywin32\` installed and SolidWorks open. Unzip, then run \`python oblikovati_export.py\` with your part/assembly open (see deploy/README.md). It writes native \`.opd\`/\`.oad\` documents.
+
+          Alpha build; validate on your SolidWorks version before production use."

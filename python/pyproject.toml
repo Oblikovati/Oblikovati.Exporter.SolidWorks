@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[project]
+name = "oblikovati-exporter-solidworks"
+version = "0.1.0"
+description = "External Python script that exports the open SolidWorks document to native Oblikovati .opd/.oad over the SolidWorks COM API"
+requires-python = ">=3.8"
+# No mandatory runtime deps for the pure core; the SolidWorks adapter needs pywin32, which
+# is imported lazily (and only available on Windows with SolidWorks installed).
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+branch = true
+source = ["oblikovati_exporter_sw"]
+# The sw/ adapter imports win32com and only runs against a live SolidWorks session, so it
+# cannot be exercised in CI (mirrors the NX exporter's adapter).
+omit = [
+    "oblikovati_exporter_sw/sw/*",
+]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "\\.\\.\\.",
+]
