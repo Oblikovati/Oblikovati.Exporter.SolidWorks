@@ -30,7 +30,7 @@ from ..model.sketch import (
     SwSketchConstraint,
     SwSketchDimension,
 )
-from .units import M_TO_MM
+from .units import M_TO_MM, RAD_TO_DEG
 
 # Our kind -> candidate swConstraintType_e member names (resolved at runtime; a few have
 # spelling variants across versions, so we try each).
@@ -78,16 +78,19 @@ def read_relations(sketch, result: SwSketch, seg_to_curve: Dict[int, int], repor
     return count
 
 
-def read_dimensions(sketch, result: SwSketch, seg_to_curve: Dict[int, int], report) -> None:
-    """Appends sketch dimensions (type + driving expression). Best-effort over display dims."""
-    feature = getattr(sketch, "Feature", None)
-    display = feature() if callable(feature) else None
-    dim = display.GetFirstDisplayDimension5() if display is not None else None
+def read_dimensions(feature, result: SwSketch, seg_to_curve, report) -> None:
+    """Appends sketch dimensions (type + value + operands) from the sketch feature.
+
+    Display dimensions hang off the IFeature (not the ISketch): IFeature.GetFirstDisplayDimension
+    then IDisplayDimension.GetNext5. A dimension is only emitted when its operands resolve, so
+    an unmappable one is reported and skipped rather than emitted without geometry.
+    """
+    getter = getattr(feature, "GetFirstDisplayDimension", None)
+    dim = getter() if callable(getter) else None
+    endpoints = _endpoint_index(result)
     while dim is not None:
-        parsed = _dimension(dim, seg_to_curve, _endpoint_index(result))
-        if parsed is None:
-            report.warn("a sketch dimension could not be mapped and was skipped")
-        else:
+        parsed = _dimension(dim, seg_to_curve, endpoints, report)
+        if parsed is not None:
             result.dimensions.append(parsed)
         dim = dim.GetNext5()
 
@@ -126,20 +129,66 @@ def _build(kind, relation, seg_to_curve, endpoints, report) -> Optional[SwSketch
     return constraint
 
 
-def _dimension(display_dim, seg_to_curve, endpoints) -> Optional[SwSketchDimension]:
-    dimension = display_dim.GetDimension2(0)
-    if dimension is None:
-        return None
+def _dimension(display_dim, seg_to_curve, endpoints, report) -> Optional[SwSketchDimension]:
     kind = _dimension_kind(display_dim)
     if kind is None:
         return None
-    value_mm = dimension.GetSystemValue3(1, "")[0] * M_TO_MM if kind != SwDimensionKind.ANGLE \
-        else None
-    name = getattr(dimension, "FullName", None) or getattr(dimension, "Name", None)
-    expression = name if name else (f"{value_mm} mm" if value_mm is not None else None)
+    dimension = display_dim.GetDimension2(0)
+    expression = _dimension_value(dimension, kind)
     if expression is None:
         return None
-    return SwSketchDimension(kind=kind, expression=expression)
+    points, curves = _attached_operands(display_dim, seg_to_curve, endpoints)
+    row = SwSketchDimension(kind=kind, expression=expression)
+    if kind == SwDimensionKind.DISTANCE:
+        if len(points) < 2:
+            return _skip_dimension(report, kind)
+        row.points.extend(points[:2])
+    elif kind == SwDimensionKind.ANGLE:
+        if len(curves) < 2:
+            return _skip_dimension(report, kind)
+        row.curves.extend(curves[:2])
+    else:  # radius / diameter
+        if not curves:
+            return _skip_dimension(report, kind)
+        row.curves.append(curves[0])
+    return row
+
+
+def _dimension_value(dimension, kind) -> Optional[str]:
+    # The driving value as a literal expression. SolidWorks stores it in SI; emit mm for
+    # lengths and deg for angles. (Linking a dimension back to a global-variable name is a
+    # later refinement — the literal value still recomputes correctly.)
+    if dimension is None:
+        return None
+    value = getattr(dimension, "SystemValue", None)
+    if value is None:
+        return None
+    if kind == SwDimensionKind.ANGLE:
+        return f"{value * RAD_TO_DEG} deg"
+    return f"{value * M_TO_MM} mm"
+
+
+# The entities a dimension is attached to, split into point refs and curve ids (same form
+# as a relation's operands), via the annotation's attached entities.
+def _attached_operands(display_dim, seg_to_curve, endpoints):
+    annotation = display_dim.GetAnnotation() if hasattr(display_dim, "GetAnnotation") else None
+    entities = annotation.GetAttachedEntities3() if annotation is not None else None
+    points: List[SwPointRef] = []
+    curves: List[int] = []
+    for entity in (entities or []):
+        seg_id = _safe_id(entity)
+        if seg_id is not None and seg_id in seg_to_curve:
+            curves.append(seg_to_curve[seg_id])
+            continue
+        ref = _match_endpoint(entity, endpoints)
+        if ref is not None:
+            points.append(ref)
+    return points, curves
+
+
+def _skip_dimension(report, kind) -> None:
+    report.warn(f"sketch {kind.value} dimension skipped: operands did not resolve")
+    return None
 
 
 # Splits a relation's entities into (point refs, curve ids). A segment maps by its id; a
@@ -210,8 +259,23 @@ def _dimension_kind(display_dim) -> Optional[SwDimensionKind]:
 
 
 def _relations(manager) -> List:
-    found = manager.GetRelations()
+    found = manager.GetRelations(_relation_filter())
     return list(found) if found else []
+
+
+def _relation_filter() -> int:
+    # ISketchRelationManager.GetRelations requires a swSketchRelationFilterType_e filter
+    # (the VBA examples pass "swAll"). Resolve the "all relations" member from the live
+    # constants; fall back to 1 (the documented all-relations value) under late binding.
+    try:
+        from win32com.client import constants
+    except Exception:
+        return 1
+    for name in ("swSketchRelationFilterType_AllRelations", "swSketchRelationFilterType_All"):
+        value = getattr(constants, name, None)
+        if isinstance(value, int):
+            return value
+    return 1
 
 
 def _entities(relation) -> List:
@@ -219,12 +283,15 @@ def _entities(relation) -> List:
     return list(found) if found else []
 
 
-def _safe_id(entity) -> Optional[int]:
+def _safe_id(entity) -> Optional[Tuple[int, int]]:
+    # ISketchSegment.GetID returns an ordered pair of longs; normalise to a hashable tuple
+    # that matches the keys in seg_to_curve (see sketch_reader.segment_key).
     getter = getattr(entity, "GetID", None)
     if getter is None:
         return None
     try:
-        return getter()
+        raw = getter()
+        return (int(raw[0]), int(raw[1]))
     except Exception:
         return None
 

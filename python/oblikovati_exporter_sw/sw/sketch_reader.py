@@ -37,6 +37,7 @@ _FULL_TOL = 1e-6
 
 
 def extract(model, document, sketch_index_by_name: Dict[str, int], report) -> None:
+    _enable_feature_dimensions(model)  # so IFeature.GetFirstDisplayDimension exposes dims
     feature = model.FirstFeature()
     while feature is not None:
         if feature.GetTypeName2() == "ProfileFeature":
@@ -46,16 +47,16 @@ def extract(model, document, sketch_index_by_name: Dict[str, int], report) -> No
                 read = sketch_relation_reader.read_relations(sketch, extracted, seg_to_curve, report)
                 if read == 0:
                     _infer_coincidences(extracted)
-                sketch_relation_reader.read_dimensions(sketch, extracted, seg_to_curve, report)
+                sketch_relation_reader.read_dimensions(feature, extracted, seg_to_curve, report)
                 sketch_index_by_name[feature.Name] = len(document.sketches)
                 document.sketches.append(extracted)
         feature = feature.GetNextFeature()
 
 
-def _read_one(sketch, name: str) -> Tuple[Optional[SwSketch], Dict[int, int]]:
+def _read_one(sketch, name: str) -> Tuple[Optional[SwSketch], Dict[Tuple[int, int], int]]:
     frame = _frame_of(sketch)
     result = SwSketch(name=name, origin=frame[0], xaxis=frame[1], yaxis=frame[2])
-    seg_to_curve: Dict[int, int] = {}  # SolidWorks segment id -> IR curve id
+    seg_to_curve: Dict[Tuple[int, int], int] = {}  # SolidWorks segment id (i1, i2) -> IR curve id
 
     next_id = 1
     for segment in sketch.GetSketchSegments():
@@ -63,12 +64,28 @@ def _read_one(sketch, name: str) -> Tuple[Optional[SwSketch], Dict[int, int]]:
         if curve is None:
             continue
         result.curves.append(curve)
-        seg_to_curve[segment.GetID()] = curve.id
+        seg_to_curve[segment_key(segment)] = curve.id
         next_id += 1
 
     if not result.curves:
         return None, {}
     return result, seg_to_curve
+
+
+def segment_key(segment) -> Tuple[int, int]:
+    """A sketch segment's identity. ISketchSegment.GetID returns an ordered pair of longs
+    (unique per element type within a sketch); use it as a hashable key."""
+    raw = segment.GetID()
+    return (int(raw[0]), int(raw[1]))
+
+
+def _enable_feature_dimensions(model) -> None:
+    # swUserPreferenceToggle_e.swDisplayFeatureDimensions = 14; a feature's display
+    # dimensions are only reachable when this is on. Best-effort, never blocks the export.
+    try:
+        model.SetUserPreferenceToggle(14, True)
+    except Exception:  # pragma: no cover - live-only path
+        pass
 
 
 def _curve_of(segment, curve_id: int) -> Optional[SwCurve]:

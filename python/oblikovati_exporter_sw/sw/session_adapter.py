@@ -98,7 +98,21 @@ def _leaf(model) -> str:
 
 def _length_unit_of(model) -> str:
     try:
-        value = model.GetUserPreferenceIntegerValue(_SW_UNITS_LINEAR)
+        value = model.GetUserPreferenceIntegerValue(_units_linear_pref())
     except Exception:  # pragma: no cover - live-only path
         return "mm"
     return _LENGTH_UNITS.get(value, "mm")
+
+
+def _units_linear_pref() -> int:
+    # swUserPreferenceIntegerValue_e.swUnitsLinear; resolve from the live constants, else
+    # the documented value.
+    try:
+        from win32com.client import constants
+
+        value = getattr(constants, "swUnitsLinear", None)
+        if isinstance(value, int):
+            return value
+    except Exception:  # pragma: no cover - live-only path
+        pass
+    return _SW_UNITS_LINEAR
