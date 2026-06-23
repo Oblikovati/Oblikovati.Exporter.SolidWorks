@@ -1,0 +1,30 @@
+# .NET build output
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+*.user
+
+# Test/coverage artifacts
+TestResults/
+coverage*.xml
+*.trx
+
+# IDE
+.vs/
+.idea/
+*.suo
+
+# Local cross-repo checkout used by CI Job 2
+_oblikovati/
+_oblikovati-api/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+.venv/
